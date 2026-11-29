@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arbre de la famille</title>
+<style>
+ body{font-family:Arial,sans-serif;margin:0;background:#f4f1ea;color:#222}
+ header{background:#2f5d3a;color:#fff;padding:14px;text-align:center;font-size:20px}
+ main{padding:14px;max-width:700px;margin:auto}
+ input,select,textarea,button{width:100%;padding:12px;margin:6px 0;font-size:16px;border:1px solid #bbb;border-radius:8px;box-sizing:border-box;font-family:inherit}
+ button{background:#2f5d3a;color:#fff;border:none;cursor:pointer}
+ button.non{background:#a33}
+ button.petit{width:auto;padding:8px 12px;margin:4px 4px 4px 0}
+ button.lien{background:none;color:#2f5d3a;text-decoration:underline;width:auto;padding:4px}
+ .carte{background:#fff;border-radius:10px;padding:12px;margin:8px 0;box-shadow:0 1px 3px rgba(0,0,0,.15)}
+ .nom{color:#2f5d3a;font-weight:bold;cursor:pointer;text-decoration:underline}
+ ul{list-style:none;padding-left:18px;border-left:2px solid #c9d8cc}
+ h3{margin:10px 0 4px}
+ .cache{display:none}
+ .attente{border-left:5px solid #e0a000}
+ .prix{background:#fff6d6;border:1px solid #e0a000;border-radius:8px;padding:10px;margin:8px 0}
+ .enfant{background:#f0f5f1;border-radius:8px;padding:8px;margin:8px 0}
+ img.photo{width:90px;height:90px;object-fit:cover;border-radius:50%;float:left;margin-right:12px;background:#ddd}
+ .fin{clear:both}
+ label{font-size:14px;color:#555}
+</style>
+</head>
+<body>
+<header>Arbre de la famille</header>
+<main>
+
+ <!-- ======== VUE FAMILLE ======== -->
+ <div id="vue-famille">
+  <input id="recherche" placeholder="Rechercher un nom..." oninput="chercher()">
+  <div id="resultats"></div>
+  <div id="fiche"></div>
+
+  <h3>Proposer un ajout</h3>
+  <div class="carte">
+   <p>Ton ajout sera vérifié par l'administrateur avant d'apparaître dans l'arbre.</p>
+
+   <h3>Le parent</h3>
+   <p>L'enregistrement du parent est gratuit.</p>
+   <input id="prenom" placeholder="Prénom du parent">
+   <input id="nomfam" placeholder="Nom de famille">
+   <select id="sexe">
+    <option value="M">Sexe masculin</option>
+    <option value="F">Sexe féminin</option>
+   </select>
+   <select id="pere"></select>
+   <select id="mere"></select>
+   <label>Photo du parent (facultatif)</label>
+   <input id="photo-parent" type="file" accept="image/*">
+
+   <h3>Ses enfants</h3>
+   <div id="enfants"></div>
+   <button class="petit" onclick="ajouterEnfant()">+ Ajouter un enfant</button>
+
+   <div class="prix">
+    <b>Montant à payer : <span id="montant">0</span> $</b> (1 $ par enfant, garçon ou fille)<br>
+    Paiement par <b>Airtel Money</b> au <b>097 258 17 85</b>.<br>
+    Fais le paiement, puis note ci-dessous la référence de la transaction.
+   </div>
+   <input id="reference" placeholder="Référence de la transaction Airtel Money">
+
+   <h3>Tes coordonnées</h3>
+   <input id="auteur" placeholder="Ton nom">
+   <input id="tel" placeholder="Ton numéro de téléphone (pour te rappeler)">
+   <textarea id="explication" rows="3" placeholder="Explication (lien avec toi, informations utiles...)"></textarea>
+   <button id="envoyer" onclick="proposer()">Envoyer pour validation</button>
+  </div>
+
+  <button class="lien" onclick="ouvrirAdmin()">Espace administrateur</button>
+ </div>
+
+ <!-- ======== VUE ADMIN ======== -->
+ <div id="vue-admin" class="cache">
+  <div id="connexion-admin">
+   <h3>Connexion administrateur</h3>
+   <input id="email" type="email" placeholder="Email administrateur">
+   <input id="mdp" type="password" placeholder="Mot de passe">
+   <button onclick="connexion()">Se connecter</button>
+  </div>
+  <div id="liste-admin" class="cache">
+   <h3>Demandes en attente de validation</h3>
+   <div id="attente"></div>
+   <button onclick="deconnexion()">Se déconnecter</button>
+  </div>
+  <button class="lien" onclick="retour()">Retour à l'arbre</button>
+ </div>
+
+</main>
+
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import {getFirestore,collection,addDoc,onSnapshot,doc,updateDoc,deleteDoc,query,where,serverTimestamp,writeBatch} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import {getAuth,signInWithEmailAndPassword,signOut} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+import {getStorage,ref,uploadBytes,getDownloadURL} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js";
+
+const firebaseConfig = {
+ apiKey:"A_REMPLACER",
+ authDomain:"A_REMPLACER",
+ projectId:"A_REMPLACER",
+ storageBucket:"A_REMPLACER",
+ appId:"A_REMPLACER"
+};
+const PRIX_PAR_ENFANT = 1;
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+const auth = getAuth(app);
+const storage = getStorage(app);
+
+let approuves = [];
+let demandes = [];
+let desabonner = null;
+let nbEnfants = 0;
+
+const nomComplet = p => p.prenom + ' ' + p.nom;
+const nomDe = id => { const p = approuves.find(x => x.id===id); return p ? nomComplet(p) : 'inconnu'; };
+const echapper = t => String(t||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// ---------- Photos : réduction avant envoi ----------
+function reduirePhoto(fichier, maxTaille=800){
+ return new Promise((resolve, reject) => {
+  const img = new Image();
+  img.onload = () => {
+   const echelle = Math.min(1, maxTaille / Math.max(img.width, img.height));
+   const c = document.createElement('canvas');
+   c.width = img.width * echelle; c.height = img.height * echelle;
+   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+   c.toBlob(b => b ? resolve(b) : reject(), 'image/jpeg', 0.8);
+  };
+  img.onerror = reject;
+  img.src = URL.createObjectURL(fichier);
+ });
+}
+async function envoyerPhoto(fichier){
+ if(!fichier) return '';
+ const blob = await reduirePhoto(fichier);
+ const chemin = ref(storage, 'photos/' + Date.now() + '-' + Math.random().toString(36).slice(2) + '.jpg');
+ await uploadBytes(chemin, blob);
+ return await getDownloadURL(chemin);
+}
+
+// ---------- Arbre : seules les personnes approuvées sont visibles ----------
+onSnapshot(query(collection(db,'personnes'), where('statut','==','approuve')), snap => {
+ approuves = snap.docs.map(d => ({id:d.id, ...d.data()}));
+ remplirListes(); chercher(); afficherDemandes();
+});
+
+function remplirListes(){
+ for(const id of ['pere','mere']){
+  const s = document.getElementById(id);
+  const choix = s.value;
+  s.innerHTML = '<option value="">' + (id==='pere'?'Père du parent : inconnu':'Mère du parent : inconnue') + '</option>' +
+   [...approuves].sort((a,b)=>nomComplet(a).localeCompare(nomComplet(b)))
+       .map(p => '<option value="'+p.id+'">'+echapper(nomComplet(p))+'</option>').join('');
+  s.value = choix;
+ }
+}
+
+window.chercher = () => {
+ const t = document.getElementById('recherche').value.toLowerCase();
+ const r = document.getElementById('resultats');
+ if(!t){ r.innerHTML=''; return; }
+ r.innerHTML = approuves.filter(p => nomComplet(p).toLowerCase().includes(t)).slice(0,20)
+  .map(p => '<div class="carte">' + (p.photo ? '<img class="photo" src="'+p.photo+'">' : '') +
+   '<span class="nom" onclick="voir(\''+p.id+'\')">'+echapper(nomComplet(p))+'</span><div class="fin"></div></div>').join('');
+};
+
+function enfantsDe(id){ return approuves.filter(p => p.pere===id || p.mere===id); }
+
+function arbre(id){
+ const enf = enfantsDe(id);
+ if(!enf.length) return '';
+ return '<ul>' + enf.map(e => '<li><span class="nom" onclick="voir(\''+e.id+'\')">'+echapper(nomComplet(e))+'</span>'+arbre(e.id)+'</li>').join('') + '</ul>';
+}
+
+window.voir = id => {
+ const p = approuves.find(x => x.id===id);
+ if(!p) return;
+ const lien = x => x ? '<span class="nom" onclick="voir(\''+x+'\')">'+echapper(nomDe(x))+'</span>' : 'inconnu';
+ document.getElementById('fiche').innerHTML =
+  '<div class="carte">' + (p.photo ? '<img class="photo" src="'+p.photo+'">' : '') +
+  '<h3>'+echapper(nomComplet(p))+'</h3>' +
+  '<p>'+(p.sexe==='F'?'Sexe féminin':'Sexe masculin')+'<br>Père : '+lien(p.pere)+'<br>Mère : '+lien(p.mere)+'</p><div class="fin"></div>' +
+  '<p><b>Descendance ('+enfantsDe(id).length+' enfant(s) directs) :</b></p>' + (arbre(id) || '<p>Aucun enfant enregistré.</p>') + '</div>';
+ document.getElementById('resultats').innerHTML = '';
+ document.getElementById('recherche').value = '';
+ window.scrollTo(0,0);
+};
+
+// ---------- Formulaire : enfants et montant ----------
+window.ajouterEnfant = () => {
+ nbEnfants++;
+ const n = nbEnfants;
+ const d = document.createElement('div');
+ d.className = 'enfant';
+ d.id = 'enfant-' + n;
+ d.innerHTML = '<input class="e-prenom" placeholder="Prénom de l\'enfant">' +
+  '<input class="e-nom" placeholder="Nom de famille">' +
+  '<select class="e-sexe"><option value="M">Sexe masculin</option><option value="F">Sexe féminin</option></select>' +
+  '<label>Photo de l\'enfant (facultatif)</label><input class="e-photo" type="file" accept="image/*">' +
+  '<button class="petit non" onclick="retirerEnfant('+n+')">Retirer</button>';
+ document.getElementById('enfants').appendChild(d);
+ majMontant();
+};
+window.retirerEnfant = n => { document.getElementById('enfant-'+n).remove(); majMontant(); };
+function majMontant(){
+ document.getElementById('montant').textContent = document.querySelectorAll('.enfant').length * PRIX_PAR_ENFANT;
+}
+
+// ---------- Envoi de la demande (en attente) ----------
+window.proposer = async () => {
+ const val = id => document.getElementById(id).value.trim();
+ const enfantsDivs = [...document.querySelectorAll('.enfant')];
+ if(!val('prenom') || !val('nomfam') || !val('auteur') || !val('tel')){ alert('Prénom, nom du parent, ton nom et ton téléphone sont obligatoires'); return; }
+ if(enfantsDivs.length && !val('reference')){ alert('Indique la référence de ta transaction Airtel Money'); return; }
+ for(const d of enfantsDivs){ if(!d.querySelector('.e-prenom').value.trim() || !d.querySelector('.e-nom').value.trim()){ alert('Chaque enfant doit avoir un prénom et un nom'); return; } }
+
+ const bouton = document.getElementById('envoyer');
+ bouton.disabled = true; bouton.textContent = 'Envoi en cours...';
+ try{
+  const photoParent = await envoyerPhoto(document.getElementById('photo-parent').files[0]);
+  const enfants = [];
+  for(const d of enfantsDivs){
+   enfants.push({
+    prenom: d.querySelector('.e-prenom').value.trim(),
+    nom: d.querySelector('.e-nom').value.trim(),
+    sexe: d.querySelector('.e-sexe').value,
+    photo: await envoyerPhoto(d.querySelector('.e-photo').files[0])
+   });
+  }
+  await addDoc(collection(db,'demandes'), {
+   parent: {prenom: val('prenom'), nom: val('nomfam'), sexe: val('sexe'), photo: photoParent, pere: val('pere'), mere: val('mere')},
+   enfants,
+   montant: enfants.length * PRIX_PAR_ENFANT,
+   reference: val('reference'),
+   auteur: val('auteur'), tel: val('tel'), explication: val('explication'),
+   statut: 'attente',
+   date: serverTimestamp()
+  });
+  ['prenom','nomfam','auteur','tel','explication','reference'].forEach(i => document.getElementById(i).value = '');
+  document.getElementById('photo-parent').value = '';
+  document.getElementById('enfants').innerHTML = ''; majMontant();
+  alert('Merci ! Ta demande sera visible après validation par l\'administrateur.');
+ }catch(e){ alert('Erreur pendant l\'envoi, réessaie.'); }
+ bouton.disabled = false; bouton.textContent = 'Envoyer pour validation';
+};
+
+// ---------- Espace administrateur ----------
+window.ouvrirAdmin = () => {
+ document.getElementById('vue-famille').classList.add('cache');
+ document.getElementById('vue-admin').classList.remove('cache');
+};
+window.retour = () => {
+ document.getElementById('vue-admin').classList.add('cache');
+ document.getElementById('vue-famille').classList.remove('cache');
+};
+window.connexion = async () => {
+ try{
+  await signInWithEmailAndPassword(auth, document.getElementById('email').value, document.getElementById('mdp').value);
+  document.getElementById('connexion-admin').classList.add('cache');
+  document.getElementById('liste-admin').classList.remove('cache');
+  desabonner = onSnapshot(query(collection(db,'demandes'), where('statut','==','attente')), snap => {
+   demandes = snap.docs.map(d => ({id:d.id, ...d.data()}));
+   afficherDemandes();
+  });
+ }catch(e){ alert('Connexion refusée'); }
+};
+window.deconnexion = async () => {
+ if(desabonner) desabonner();
+ await signOut(auth);
+ demandes = [];
+ document.getElementById('liste-admin').classList.add('cache');
+ document.getElementById('connexion-admin').classList.remove('cache');
+};
+
+function afficherDemandes(){
+ const z = document.getElementById('attente');
+ if(!demandes.length){ z.innerHTML = '<p>Aucune demande en attente.</p>'; return; }
+ z.innerHTML = demandes.map(d =>
+  '<div class="carte attente">' +
+  '<b>Parent : '+echapper(nomComplet(d.parent))+'</b> ('+(d.parent.sexe==='F'?'F':'M')+')<br>' +
+  'Père : '+echapper(nomDe(d.parent.pere))+' | Mère : '+echapper(nomDe(d.parent.mere))+'<br>' +
+  (d.parent.photo ? '<img class="photo" src="'+d.parent.photo+'"><div class="fin"></div>' : '') +
+  '<b>Enfants ('+d.enfants.length+') :</b><br>' +
+  d.enfants.map(e => (e.photo ? '<img class="photo" style="width:50px;height:50px" src="'+e.photo+'"> ' : '') + echapper(nomComplet(e))+' ('+e.sexe+')<div class="fin"></div>').join('') +
+  '<p><b>À recevoir : '+d.montant+' $</b> | Référence Airtel Money : <b>'+echapper(d.reference)+'</b></p>' +
+  'Proposé par : '+echapper(d.auteur)+' (<a href="tel:'+echapper(d.tel)+'">'+echapper(d.tel)+'</a>)<br>' +
+  (d.explication ? 'Explication : '+echapper(d.explication)+'<br>' : '') +
+  '<button onclick="approuver(\''+d.id+'\')">Paiement reçu : approuver</button>' +
+  '<button class="non" onclick="refuser(\''+d.id+'\')">Refuser</button></div>').join('');
+}
+
+// Approuver = créer les personnes dans l'arbre, puis fermer la demande
+window.approuver = async id => {
+ const d = demandes.find(x => x.id===id);
+ if(!d) return;
+ if(!confirm('Tu as bien reçu '+d.montant+' $ sur Airtel Money ?')) return;
+ const lot = writeBatch(db);
+ const refParent = doc(collection(db,'personnes'));
+ lot.set(refParent, {...d.parent, statut:'approuve'});
+ for(const e of d.enfants){
+  const refEnfant = doc(collection(db,'personnes'));
+  const lienParent = d.parent.sexe==='F' ? {mere: refParent.id, pere: ''} : {pere: refParent.id, mere: ''};
+  lot.set(refEnfant, {prenom:e.prenom, nom:e.nom, sexe:e.sexe, photo:e.photo, ...lienParent, statut:'approuve'});
+ }
+ lot.update(doc(db,'demandes',id), {statut:'approuve'});
+ await lot.commit();
+};
+window.refuser = async id => { if(confirm('Supprimer cette demande ?')) await deleteDoc(doc(db,'demandes',id)); };
+</script>
+</body>
+</html>
